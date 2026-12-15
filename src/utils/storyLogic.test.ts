@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   calculateAverageRating,
   countWords,
+  estimateReadTimeMinutes,
   filterAndSortStories,
   getNextUnreadChapter,
   parseChapterProse,
+  sortComments,
 } from './storyLogic';
-import type { Story, UserProfile } from '../types/webnovel';
+import type { ChapterComment, Story, UserProfile } from '../types/webnovel';
 
 const mockStories: Story[] = [
   {
@@ -89,10 +91,25 @@ test('countWords ignores formatting markers and scene breaks', () => {
   assert.equal(countWords('   '), 0);
 });
 
-test('filterAndSortStories filters by search/genre and sorts accurately', () => {
+test('estimateReadTimeMinutes calculates read time at 200 wpm with 1 min minimum', () => {
+  assert.equal(estimateReadTimeMinutes(0), 1);
+  assert.equal(estimateReadTimeMinutes(150), 1);
+  assert.equal(estimateReadTimeMinutes(400), 2);
+  assert.equal(estimateReadTimeMinutes(401), 3);
+});
+
+test('filterAndSortStories filters by search/genre/status and sorts accurately', () => {
   const sciFi = filterAndSortStories(mockStories, '', 'Sci-Fi', 'latest');
   assert.equal(sciFi.length, 1);
   assert.equal(sciFi[0].id, 's2');
+
+  const ongoing = filterAndSortStories(mockStories, '', 'All', 'latest', 'Ongoing');
+  assert.equal(ongoing.length, 1);
+  assert.equal(ongoing[0].id, 's1');
+
+  const completed = filterAndSortStories(mockStories, '', 'All', 'latest', 'Completed');
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].id, 's2');
 
   const byAuthor = filterAndSortStories(mockStories, 'bhargav', 'All', 'latest');
   assert.equal(byAuthor.length, 1);
@@ -139,6 +156,15 @@ test('parseChapterProse tokenizes bold, italic, and scene breaks safely', () => 
   }
   assert.equal(blocks[1].type, 'scene_break');
   assert.equal(blocks[2].type, 'paragraph');
+});
+
+test('sortComments orders newest or oldest accurately', () => {
+  const sample: ChapterComment[] = [
+    { id: '1', chapterId: 'c1', username: 'A', content: 'First', createdAt: '2026-01-01T10:00:00Z' },
+    { id: '2', chapterId: 'c1', username: 'B', content: 'Second', createdAt: '2026-01-02T10:00:00Z' },
+  ];
+  assert.equal(sortComments(sample, 'newest')[0].id, '2');
+  assert.equal(sortComments(sample, 'oldest')[0].id, '1');
 });
 
 test('calculateAverageRating computes rounded rating and count', () => {

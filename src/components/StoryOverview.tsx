@@ -23,6 +23,7 @@ interface StoryOverviewProps {
   currentUser: UserProfile | null;
   onBack: () => void;
   onOpenChapter: (storyId: string, chapterId: string) => void;
+  onOpenAuthor: (username: string) => void;
   onToggleBookmark: (storyId: string) => void;
   onRateStory: (storyId: string, rating: number) => void;
 }
@@ -32,6 +33,7 @@ export const StoryOverview: React.FC<StoryOverviewProps> = ({
   currentUser,
   onBack,
   onOpenChapter,
+  onOpenAuthor,
   onToggleBookmark,
   onRateStory,
 }) => {
@@ -116,7 +118,13 @@ export const StoryOverview: React.FC<StoryOverviewProps> = ({
             </h1>
             <p className="mt-1.5 text-sm text-stone-600">
               Written by{' '}
-              <span className="font-semibold text-stone-900">{story.author}</span>
+              <button
+                type="button"
+                onClick={() => onOpenAuthor(story.author)}
+                className="font-semibold text-stone-900 hover:text-[#1E3A8A] hover:underline"
+              >
+                {story.author}
+              </button>
             </p>
 
             {/* Key Metrics */}

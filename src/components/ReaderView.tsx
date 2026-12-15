@@ -1,17 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   MessageSquare,
   Minus,
   Plus,
   Send,
   Settings2,
+  Trash2,
 } from 'lucide-react';
 import type {
   Chapter,
+  CommentSort,
   ReaderFontFamily,
   ReaderSettings,
   ReaderTheme,
@@ -19,9 +22,11 @@ import type {
   UserProfile,
 } from '../types/webnovel';
 import {
+  estimateReadTimeMinutes,
   formatRelativeDate,
   getPublishedChapters,
   parseChapterProse,
+  sortComments,
 } from '../utils/storyLogic';
 
 interface ReaderViewProps {
@@ -31,9 +36,11 @@ interface ReaderViewProps {
   readerSettings: ReaderSettings;
   onUpdateReaderSettings: (next: ReaderSettings) => void;
   onBackToOverview: () => void;
+  onOpenAuthor: (username: string) => void;
   onSelectChapter: (chapterId: string) => void;
   onMarkCompleteAndNext: (nextChapterId: string | null) => void;
   onAddComment: (chapterId: string, content: string) => Promise<void>;
+  onDeleteComment: (chapterId: string, commentId: string) => Promise<void>;
   onRequireAuth: (tab: 'login' | 'register', contextMessage: string) => void;
 }
 
@@ -47,6 +54,7 @@ const THEME_STYLES: Record<
     textMuted: string;
     noteBg: string;
     inputBg: string;
+    barBg: string;
   }
 > = {
   light: {
@@ -57,6 +65,7 @@ const THEME_STYLES: Record<
     textMuted: 'text-stone-500',
     noteBg: 'bg-stone-50',
     inputBg: 'bg-white text-stone-900 border-stone-300',
+    barBg: 'bg-[#FBF9F5]/95',
   },
   sepia: {
     pageBg: 'bg-[#F4ECD8] text-[#3B2E20]',
@@ -66,6 +75,7 @@ const THEME_STYLES: Record<
     textMuted: 'text-[#735F47]',
     noteBg: 'bg-[#EBE0C6]',
     inputBg: 'bg-[#FAF4E8] text-[#3B2E20] border-[#D3C4A3]',
+    barBg: 'bg-[#EDE2C9]/95',
   },
   dark: {
     pageBg: 'bg-[#12151C] text-[#E5E7EB]',
@@ -75,6 +85,7 @@ const THEME_STYLES: Record<
     textMuted: 'text-slate-400',
     noteBg: 'bg-[#171B24]',
     inputBg: 'bg-[#11141B] text-slate-100 border-slate-700',
+    barBg: 'bg-[#1A1F29]/95',
   },
 };
 
@@ -85,14 +96,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   readerSettings,
   onUpdateReaderSettings,
   onBackToOverview,
+  onOpenAuthor,
   onSelectChapter,
   onMarkCompleteAndNext,
   onAddComment,
+  onDeleteComment,
   onRequireAuth,
 }) => {
   const [showToolbar, setShowToolbar] = useState(true);
+  const [scrollPercent, setScrollPercent] = useState(0);
   const [commentText, setCommentText] = useState('');
+  const [commentSort, setCommentSort] = useState<CommentSort>('newest');
   const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [commentError, setCommentError] = useState('');
   const [guestPromptVisible, setGuestPromptVisible] = useState(false);
 
@@ -112,6 +128,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     [chapter.content]
   );
 
+  const estimatedMinutes = useMemo(
+    () => estimateReadTimeMinutes(chapter.wordCount),
+    [chapter.wordCount]
+  );
+
+  const sortedComments = useMemo(
+    () => sortComments(chapter.comments || [], commentSort),
+    [chapter.comments, commentSort]
+  );
+
   const theme = THEME_STYLES[readerSettings.theme];
 
   const fontFamilyStyle =
@@ -120,6 +146,54 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       : readerSettings.fontFamily === 'mono'
       ? '"JetBrains Mono", ui-monospace, monospace'
       : '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+
+  // Sticky scroll progress tracker
+  useEffect(() => {
+    const updateProgress = () => {
+      const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+      if (docHeight <= 20) {
+        setScrollPercent(100);
+        return;
+      }
+      const pct = Math.min(100, Math.max(0, Math.round((window.scrollY / docHeight) * 100)));
+      setScrollPercent(pct);
+    };
+
+    updateProgress();
+    window.addEventListener('scroll', updateProgress, { passive: true });
+    window.addEventListener('resize', updateProgress, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', updateProgress);
+      window.removeEventListener('resize', updateProgress);
+    };
+  }, [chapter.id]);
+
+  // ArrowLeft / ArrowRight keyboard navigation when not typing in an input
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft' && prevChapter) {
+        e.preventDefault();
+        onSelectChapter(prevChapter.id);
+      } else if (e.key === 'ArrowRight' && nextChapter) {
+        e.preventDefault();
+        onSelectChapter(nextChapter.id);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [prevChapter, nextChapter, onSelectChapter]);
 
   const handleCompleteClick = () => {
     if (!currentUser) {
@@ -154,14 +228,53 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
+  const handleDeleteCommentClick = async (commentId: string) => {
+    setCommentError('');
+    setDeletingCommentId(commentId);
+    try {
+      await onDeleteComment(chapter.id, commentId);
+    } catch (err) {
+      setCommentError(err instanceof Error ? err.message : 'Unable to delete comment.');
+    } finally {
+      setDeletingCommentId(null);
+    }
+  };
+
   return (
     <div
       data-testid="reader-surface"
       data-theme={readerSettings.theme}
       className={`min-h-[calc(100vh-57px)] transition-colors duration-200 ${theme.pageBg}`}
     >
+      {/* Sticky Reading Progress Bar */}
+      <div
+        data-testid="reading-progress-bar"
+        className={`sticky top-[57px] z-20 border-b backdrop-blur-sm ${theme.border} ${theme.barBg}`}
+      >
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-4 px-4 py-2 text-[11px] font-medium tabular-nums sm:px-6">
+          <span className={`truncate ${theme.textMuted}`}>
+            Ch. {chapter.chapterNumber}: {chapter.title}
+          </span>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className={`inline-flex items-center gap-1 ${theme.textMuted}`}>
+              <Clock className="h-3 w-3" aria-hidden="true" />
+              <span>~{estimatedMinutes} min read</span>
+            </span>
+            <span className="font-semibold text-[#1E3A8A]" data-testid="scroll-progress-pct">
+              {scrollPercent}%
+            </span>
+          </div>
+        </div>
+        <div className="h-0.5 w-full bg-stone-200/50">
+          <div
+            className="h-full bg-[#1E3A8A] transition-[width] duration-150"
+            style={{ width: `${scrollPercent}%` }}
+          />
+        </div>
+      </div>
+
       <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6 sm:py-10">
-        {/* Top Breadcrumb & Toolbar Toggle */}
+        {/* Top Breadcrumb, Chapter Jump & Toolbar Toggle */}
         <div className={`flex flex-wrap items-center justify-between gap-3 border-b pb-4 ${theme.border}`}>
           <button
             type="button"
@@ -172,15 +285,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <span>{story.title} · Table of Contents</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowToolbar((v) => !v)}
-            aria-expanded={showToolbar}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${theme.border} ${theme.cardBg}`}
-          >
-            <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reader Settings</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {publishedChapters.length > 0 && (
+              <div>
+                <label htmlFor="reader-chapter-jump" className="sr-only">
+                  Jump to chapter
+                </label>
+                <select
+                  id="reader-chapter-jump"
+                  aria-label="Quick Chapter Jump"
+                  value={chapter.id}
+                  onChange={(e) => onSelectChapter(e.target.value)}
+                  className={`max-w-[190px] rounded-lg border px-2.5 py-1.5 text-xs font-medium focus:border-[#1E3A8A] focus:outline-none ${theme.inputBg}`}
+                >
+                  {publishedChapters.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      Ch. {ch.chapterNumber}: {ch.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowToolbar((v) => !v)}
+              aria-expanded={showToolbar}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${theme.border} ${theme.cardBg}`}
+            >
+              <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reader Settings</span>
+            </button>
+          </div>
         </div>
 
         {/* Customizable Reader Toolbar */}
@@ -366,7 +502,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             {chapter.title}
           </h1>
           <p className={`mt-2 text-xs tabular-nums ${theme.textMuted}`}>
-            by {story.author} · {chapter.wordCount} words
+            by{' '}
+            <button
+              type="button"
+              onClick={() => onOpenAuthor(story.author)}
+              className="font-semibold underline-offset-2 hover:underline"
+            >
+              {story.author}
+            </button>{' '}
+            · {chapter.wordCount} words · ~{estimatedMinutes} min read
             {isCompleted ? ' · Completed' : ''}
           </p>
         </header>
@@ -484,6 +628,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           </div>
 
+          <p className={`mt-3 text-center text-[11px] ${theme.textMuted}`}>
+            Tip: Use Left / Right arrow keys to move between chapters.
+          </p>
+
           {guestPromptVisible && !currentUser && (
             <div
               role="status"
@@ -523,11 +671,30 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
         {/* Chapter Comments Section */}
         <section className={`mt-10 border-t pt-8 ${theme.border}`} aria-label="Chapter Comments">
-          <div className="flex items-center gap-2">
-            <MessageSquare className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
-            <h2 className="font-display text-xl font-semibold">
-              Chapter Comments ({chapter.comments.length})
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
+              <h2 className="font-display text-xl font-semibold">
+                Chapter Comments ({chapter.comments.length})
+              </h2>
+            </div>
+
+            {chapter.comments.length > 1 && (
+              <div className="flex items-center gap-2">
+                <label htmlFor="comment-sort-select" className={`text-xs ${theme.textMuted}`}>
+                  Sort:
+                </label>
+                <select
+                  id="comment-sort-select"
+                  value={commentSort}
+                  onChange={(e) => setCommentSort(e.target.value as CommentSort)}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${theme.inputBg}`}
+                >
+                  <option value="newest">Newest</option>
+                  <option value="oldest">Oldest</option>
+                </select>
+              </div>
+            )}
           </div>
 
           <form onSubmit={handleCommentSubmit} className="mt-4">
@@ -562,25 +729,53 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </form>
 
           <div className="mt-6 space-y-4">
-            {chapter.comments.length === 0 ? (
+            {sortedComments.length === 0 ? (
               <p className={`text-sm ${theme.textMuted}`}>
                 No comments yet. Be the first reader to share a reaction.
               </p>
             ) : (
-              chapter.comments.map((comment) => (
-                <div
-                  key={comment.id}
-                  className={`rounded-xl border p-4 ${theme.border} ${theme.cardBg}`}
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold">{comment.username}</span>
-                    <span className={theme.textMuted}>
-                      {formatRelativeDate(comment.createdAt)}
-                    </span>
+              sortedComments.map((comment) => {
+                const canDelete =
+                  Boolean(currentUser) &&
+                  (currentUser!.username.toLowerCase() === comment.username.toLowerCase() ||
+                    currentUser!.username.toLowerCase() === story.author.toLowerCase());
+
+                return (
+                  <div
+                    key={comment.id}
+                    data-testid={`comment-${comment.id}`}
+                    className={`rounded-xl border p-4 ${theme.border} ${theme.cardBg}`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => onOpenAuthor(comment.username)}
+                        className="font-semibold hover:text-[#1E3A8A] hover:underline"
+                      >
+                        {comment.username}
+                      </button>
+                      <div className="flex items-center gap-3">
+                        <span className={theme.textMuted}>
+                          {formatRelativeDate(comment.createdAt)}
+                        </span>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            disabled={deletingCommentId === comment.id}
+                            onClick={() => handleDeleteCommentClick(comment.id)}
+                            aria-label={`Delete comment by ${comment.username}`}
+                            className="inline-flex items-center gap-1 text-red-600 hover:text-red-800 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-2 text-sm leading-relaxed">{comment.content}</p>
                   </div>
-                  <p className="mt-2 text-sm leading-relaxed">{comment.content}</p>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </section>

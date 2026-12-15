@@ -1,11 +1,7 @@
-export const API_BASE_URL = import.meta.env.VITE_KOYEB_API_URL || "http://localhost:8000/api";
-export const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "";
-export const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY || "";
+export const API_BASE_URL = import.meta.env.VITE_API_URL || "/api";
 
 const STORAGE_KEYS = {
-  USERS: "novel_me_novel_users_v1",
-  STORIES: "novel_me_novel_stories_v1",
-  CURRENT_USER: "novel_me_novel_current_user_v1",
+  USER_PROFILE: "novel_me_novel_user_profile_v2",
   READER_SETTINGS: "novel_me_novel_reader_settings_v1",
 };
 
@@ -18,29 +14,11 @@ export const COVER_GRADIENTS = [
   "linear-gradient(135deg, #4C1D95 0%, #1E1B4B 65%, #831843 100%)",
 ];
 
-function countWordsSimple(text) {
-  const cleaned = String(text || "")
-    .replace(/\*\s*\*\s*\*/g, " ")
-    .replace(/[*_`~]/g, "")
-    .trim();
-  if (!cleaned) return 0;
-  return cleaned.split(/\s+/).filter(Boolean).length;
-}
-
-function calcRatingStats(ratings) {
-  const values = Object.values(ratings || {}).filter((v) => v >= 1 && v <= 5);
-  if (values.length === 0) {
-    return { averageRating: 0, ratingCount: 0 };
-  }
-  const sum = values.reduce((acc, v) => acc + v, 0);
-  return {
-    averageRating: Math.round((sum / values.length) * 10) / 10,
-    ratingCount: values.length,
-  };
-}
-
 function readStorage(key, fallback) {
   try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") {
+      return fallback;
+    }
     const raw = localStorage.getItem(key);
     if (!raw) return fallback;
     return JSON.parse(raw);
@@ -51,35 +29,56 @@ function readStorage(key, fallback) {
 
 function writeStorage(key, value) {
   try {
+    if (typeof window === "undefined" || typeof localStorage === "undefined") {
+      return;
+    }
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignore quota errors in restricted sandboxes
+    // Ignore storage quota errors in restricted sandboxes
   }
 }
 
-function ensureInitialized() {
-  if (typeof window === "undefined" || typeof localStorage === "undefined") {
-    return;
+function buildHeaders(extra = {}) {
+  const sessionUser = getCurrentSessionUser();
+  const headers = {
+    "Content-Type": "application/json",
+    ...extra,
+  };
+  if (sessionUser?.username) {
+    headers["x-username"] = sessionUser.username;
   }
-  if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
-    writeStorage(STORAGE_KEYS.USERS, []);
+  return headers;
+}
+
+async function parseJsonOrThrow(response, fallbackMessage) {
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
   }
-  if (!localStorage.getItem(STORAGE_KEYS.STORIES)) {
-    writeStorage(STORAGE_KEYS.STORIES, []);
+  if (!response.ok) {
+    throw new Error(data?.message || fallbackMessage);
   }
+  return data;
 }
 
 export function getCurrentSessionUser() {
-  ensureInitialized();
-  const username = readStorage(STORAGE_KEYS.CURRENT_USER, null);
-  if (!username) return null;
-  const users = readStorage(STORAGE_KEYS.USERS, []);
-  return users.find((u) => u.username.toLowerCase() === String(username).toLowerCase()) || null;
+  return readStorage(STORAGE_KEYS.USER_PROFILE, null);
+}
+
+export function setCurrentSessionUser(user) {
+  if (!user) {
+    logoutUser();
+    return null;
+  }
+  writeStorage(STORAGE_KEYS.USER_PROFILE, user);
+  return user;
 }
 
 export function logoutUser() {
-  if (typeof localStorage !== "undefined") {
-    localStorage.removeItem(STORAGE_KEYS.CURRENT_USER);
+  if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+    localStorage.removeItem(STORAGE_KEYS.USER_PROFILE);
   }
   return { success: true };
 }
@@ -99,11 +98,9 @@ export function saveReaderSettings(settings) {
 }
 
 /**
- * Register a new unique username.
- * Rejects duplicate usernames (case-insensitive) with exact prompt error message.
+ * Register a new unique username (2-24 characters, no password or email).
  */
 export async function registerUser(usernameInput) {
-  ensureInitialized();
   const trimmed = String(usernameInput || "").trim();
   if (!trimmed) {
     throw new Error("Please enter a username.");
@@ -112,492 +109,266 @@ export async function registerUser(usernameInput) {
     throw new Error("Username must be between 2 and 24 characters.");
   }
 
-  /*
   const response = await fetch(`${API_BASE_URL}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: trimmed }),
   });
-  if (!response.ok) {
-    const err = await response.json();
-    throw new Error(err.message || "Registration failed.");
-  }
-  return await response.json();
-  */
-
-  const users = readStorage(STORAGE_KEYS.USERS, []);
-  const exists = users.some((u) => u.username.toLowerCase() === trimmed.toLowerCase());
-  if (exists) {
-    throw new Error("Username already taken. Please choose a different name.");
-  }
-
-  const newUser = {
-    username: trimmed,
-    chaptersCompleted: 0,
-    completedChapterIds: [],
-    bookmarkedStoryIds: [],
-    lastReadByStory: {},
-    createdAt: new Date().toISOString(),
-  };
-
-  users.push(newUser);
-  writeStorage(STORAGE_KEYS.USERS, users);
-  writeStorage(STORAGE_KEYS.CURRENT_USER, newUser.username);
-  return newUser;
+  const user = await parseJsonOrThrow(response, "Registration failed.");
+  return setCurrentSessionUser(user);
 }
 
 /**
- * Log in an existing user by username and restore their completed chapters,
- * reading history, bookmarks, and drafts.
+ * Log in an existing user by username and restore their profile & history.
  */
 export async function loginUser(usernameInput) {
-  ensureInitialized();
   const trimmed = String(usernameInput || "").trim();
   if (!trimmed) {
     throw new Error("Please enter your username.");
   }
 
-  /*
   const response = await fetch(`${API_BASE_URL}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username: trimmed }),
   });
-  if (!response.ok) {
-    const err = await response.json();
-    throw new Error(err.message || "Login failed.");
-  }
-  return await response.json();
-  */
-
-  const users = readStorage(STORAGE_KEYS.USERS, []);
-  const found = users.find((u) => u.username.toLowerCase() === trimmed.toLowerCase());
-  if (!found) {
-    throw new Error("Username not found. Please register to create a new account.");
-  }
-
-  writeStorage(STORAGE_KEYS.CURRENT_USER, found.username);
-  return found;
+  const user = await parseJsonOrThrow(response, "Login failed.");
+  return setCurrentSessionUser(user);
 }
 
 /**
- * Fetch all webnovels from storage / backend.
+ * Fetch stories from the backend (includes private drafts for the signed-in author).
  */
 export async function getStories() {
-  ensureInitialized();
-
-  /*
-  const response = await fetch(`${API_BASE_URL}/stories`);
-  if (!response.ok) throw new Error("Failed to fetch stories");
-  return await response.json();
-  */
-
-  return readStorage(STORAGE_KEYS.STORIES, []);
+  const sessionUser = getCurrentSessionUser();
+  const headers = sessionUser?.username ? { "x-username": sessionUser.username } : {};
+  const response = await fetch(`${API_BASE_URL}/stories`, { headers });
+  return parseJsonOrThrow(response, "Failed to fetch stories.");
 }
 
 /**
- * Create a new webnovel story for a logged-in author.
+ * Create a new webnovel story.
  */
 export async function createStory({ title, author, genres, status, synopsis, coverGradient }) {
-  ensureInitialized();
-
-  /*
   const response = await fetch(`${API_BASE_URL}/stories`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildHeaders(),
     body: JSON.stringify({ title, author, genres, status, synopsis, coverGradient }),
   });
-  if (!response.ok) throw new Error("Failed to create story");
-  return await response.json();
-  */
-
-  const stories = readStorage(STORAGE_KEYS.STORIES, []);
-  const now = new Date().toISOString();
-  const newStory = {
-    id: `story-${Date.now()}`,
-    title: title.trim(),
-    author,
-    genres: genres && genres.length > 0 ? genres : ["Fantasy"],
-    status: status || "Ongoing",
-    synopsis: synopsis.trim(),
-    coverGradient: coverGradient || COVER_GRADIENTS[stories.length % COVER_GRADIENTS.length],
-    views: 0,
-    ratings: {},
-    averageRating: 0,
-    ratingCount: 0,
-    createdAt: now,
-    updatedAt: now,
-    chapters: [],
-  };
-
-  stories.unshift(newStory);
-  writeStorage(STORAGE_KEYS.STORIES, stories);
-  return newStory;
+  return parseJsonOrThrow(response, "Failed to create story.");
 }
 
 /**
  * Update metadata for an existing story owned by the author.
  */
 export async function updateStory(storyId, updates) {
-  ensureInitialized();
-
-  /*
-  const response = await fetch(`${API_BASE_URL}/stories/${storyId}`, {
+  const sessionUser = getCurrentSessionUser();
+  const response = await fetch(`${API_BASE_URL}/stories/${encodeURIComponent(storyId)}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(updates),
+    headers: buildHeaders(),
+    body: JSON.stringify({
+      ...updates,
+      username: sessionUser?.username,
+    }),
   });
-  if (!response.ok) throw new Error("Failed to update story");
-  return await response.json();
-  */
-
-  const stories = readStorage(STORAGE_KEYS.STORIES, []);
-  const index = stories.findIndex((s) => s.id === storyId);
-  if (index === -1) throw new Error("Story not found.");
-
-  stories[index] = {
-    ...stories[index],
-    ...updates,
-    updatedAt: new Date().toISOString(),
-  };
-
-  writeStorage(STORAGE_KEYS.STORIES, stories);
-  return stories[index];
+  return parseJsonOrThrow(response, "Failed to update story.");
 }
 
 /**
- * Save a chapter as a draft (status: 'draft', visible only to the author in Studio).
+ * Delete an entire story owned by the author.
+ */
+export async function deleteStory(storyId) {
+  const sessionUser = getCurrentSessionUser();
+  const response = await fetch(`${API_BASE_URL}/stories/${encodeURIComponent(storyId)}`, {
+    method: "DELETE",
+    headers: buildHeaders(),
+    body: JSON.stringify({ username: sessionUser?.username }),
+  });
+  return parseJsonOrThrow(response, "Failed to delete story.");
+}
+
+/**
+ * Save a chapter draft (status: 'draft').
  */
 export async function saveDraft({
   storyId,
   chapterId,
+  chapterNumber,
   title,
   content,
   topAuthorNote,
   bottomAuthorNote,
 }) {
-  ensureInitialized();
-
-  /*
-  const response = await fetch(`${API_BASE_URL}/stories/${storyId}/chapters/draft`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chapterId, title, content, topAuthorNote, bottomAuthorNote }),
-  });
-  if (!response.ok) throw new Error("Failed to save draft");
-  return await response.json();
-  */
-
-  const stories = readStorage(STORAGE_KEYS.STORIES, []);
-  const storyIndex = stories.findIndex((s) => s.id === storyId);
-  if (storyIndex === -1) throw new Error("Story not found.");
-
-  const story = stories[storyIndex];
-  const now = new Date().toISOString();
-  const wordCount = countWordsSimple(content);
-
-  let savedChapter;
-  if (chapterId) {
-    const chIndex = story.chapters.findIndex((c) => c.id === chapterId);
-    if (chIndex !== -1) {
-      story.chapters[chIndex] = {
-        ...story.chapters[chIndex],
-        title: title.trim() || "Untitled Draft",
+  const sessionUser = getCurrentSessionUser();
+  const response = await fetch(
+    `${API_BASE_URL}/stories/${encodeURIComponent(storyId)}/chapters/draft`,
+    {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({
+        chapterId,
+        chapterNumber,
+        title,
         content,
-        topAuthorNote: topAuthorNote || "",
-        bottomAuthorNote: bottomAuthorNote || "",
-        status: "draft",
-        wordCount,
-        updatedAt: now,
-      };
-      savedChapter = story.chapters[chIndex];
+        topAuthorNote,
+        bottomAuthorNote,
+        username: sessionUser?.username,
+      }),
     }
-  }
-
-  if (!savedChapter) {
-    const maxNum = story.chapters.reduce((max, ch) => Math.max(max, ch.chapterNumber), 0);
-    savedChapter = {
-      id: `ch-${Date.now()}`,
-      storyId,
-      chapterNumber: maxNum + 1,
-      title: title.trim() || `Chapter ${maxNum + 1} Draft`,
-      content,
-      topAuthorNote: topAuthorNote || "",
-      bottomAuthorNote: bottomAuthorNote || "",
-      status: "draft",
-      wordCount,
-      views: 0,
-      createdAt: now,
-      updatedAt: now,
-      comments: [],
-    };
-    story.chapters.push(savedChapter);
-  }
-
-  stories[storyIndex] = story;
-  writeStorage(STORAGE_KEYS.STORIES, stories);
-  return { story, chapter: savedChapter };
+  );
+  return parseJsonOrThrow(response, "Failed to save draft.");
 }
 
 /**
- * Publish a chapter live to the public Library & Story Table of Contents.
+ * Publish a chapter live to the public Library.
  */
 export async function publishChapter({
   storyId,
   chapterId,
+  chapterNumber,
   title,
   content,
   topAuthorNote,
   bottomAuthorNote,
 }) {
-  ensureInitialized();
-
-  /*
-  const response = await fetch(`${API_BASE_URL}/stories/${storyId}/chapters/publish`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chapterId, title, content, topAuthorNote, bottomAuthorNote }),
-  });
-  if (!response.ok) throw new Error("Failed to publish chapter");
-  return await response.json();
-  */
-
-  const stories = readStorage(STORAGE_KEYS.STORIES, []);
-  const storyIndex = stories.findIndex((s) => s.id === storyId);
-  if (storyIndex === -1) throw new Error("Story not found.");
-
-  const story = stories[storyIndex];
-  const now = new Date().toISOString();
-  const wordCount = countWordsSimple(content);
-
-  let publishedChapter;
-  if (chapterId) {
-    const chIndex = story.chapters.findIndex((c) => c.id === chapterId);
-    if (chIndex !== -1) {
-      story.chapters[chIndex] = {
-        ...story.chapters[chIndex],
-        title: title.trim(),
+  const sessionUser = getCurrentSessionUser();
+  const response = await fetch(
+    `${API_BASE_URL}/stories/${encodeURIComponent(storyId)}/chapters/publish`,
+    {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({
+        chapterId,
+        chapterNumber,
+        title,
         content,
-        topAuthorNote: topAuthorNote || "",
-        bottomAuthorNote: bottomAuthorNote || "",
-        status: "published",
-        wordCount,
-        updatedAt: now,
-      };
-      publishedChapter = story.chapters[chIndex];
+        topAuthorNote,
+        bottomAuthorNote,
+        username: sessionUser?.username,
+      }),
     }
-  }
-
-  if (!publishedChapter) {
-    const maxNum = story.chapters.reduce((max, ch) => Math.max(max, ch.chapterNumber), 0);
-    publishedChapter = {
-      id: `ch-${Date.now()}`,
-      storyId,
-      chapterNumber: maxNum + 1,
-      title: title.trim(),
-      content,
-      topAuthorNote: topAuthorNote || "",
-      bottomAuthorNote: bottomAuthorNote || "",
-      status: "published",
-      wordCount,
-      views: 0,
-      createdAt: now,
-      updatedAt: now,
-      comments: [],
-    };
-    story.chapters.push(publishedChapter);
-  }
-
-  story.updatedAt = now;
-  stories[storyIndex] = story;
-  writeStorage(STORAGE_KEYS.STORIES, stories);
-  return { story, chapter: publishedChapter };
+  );
+  return parseJsonOrThrow(response, "Failed to publish chapter.");
 }
 
 /**
- * Mark a chapter as completed for a logged-in user and increment their chaptersCompleted counter.
+ * Delete a chapter or draft from a story.
+ */
+export async function deleteChapter({ storyId, chapterId }) {
+  const sessionUser = getCurrentSessionUser();
+  const response = await fetch(
+    `${API_BASE_URL}/stories/${encodeURIComponent(storyId)}/chapters/${encodeURIComponent(chapterId)}`,
+    {
+      method: "DELETE",
+      headers: buildHeaders(),
+      body: JSON.stringify({ username: sessionUser?.username }),
+    }
+  );
+  return parseJsonOrThrow(response, "Failed to delete chapter.");
+}
+
+/**
+ * Mark a chapter as completed for a logged-in user.
  */
 export async function markChapterComplete({ username, storyId, chapterId }) {
-  ensureInitialized();
-
-  /*
-  const response = await fetch(`${API_BASE_URL}/users/${encodeURIComponent(username)}/progress`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ storyId, chapterId, completed: true }),
-  });
-  if (!response.ok) throw new Error("Failed to mark chapter complete");
-  return await response.json();
-  */
-
-  const users = readStorage(STORAGE_KEYS.USERS, []);
-  const idx = users.findIndex((u) => u.username.toLowerCase() === username.toLowerCase());
-  if (idx === -1) throw new Error("User not found.");
-
-  const user = users[idx];
-  const key = `${storyId}:${chapterId}`;
-  if (!user.completedChapterIds.includes(key)) {
-    user.completedChapterIds.push(key);
-    user.chaptersCompleted = user.completedChapterIds.length;
-  }
-  user.lastReadByStory = {
-    ...(user.lastReadByStory || {}),
-    [storyId]: chapterId,
-  };
-
-  users[idx] = user;
-  writeStorage(STORAGE_KEYS.USERS, users);
-  return user;
+  const response = await fetch(
+    `${API_BASE_URL}/users/${encodeURIComponent(username)}/progress`,
+    {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({ storyId, chapterId, completed: true }),
+    }
+  );
+  const user = await parseJsonOrThrow(response, "Failed to mark chapter complete.");
+  return setCurrentSessionUser(user);
 }
 
 /**
  * Record last-read chapter and increment story/chapter view count.
  */
 export async function recordChapterRead({ username, storyId, chapterId }) {
-  ensureInitialized();
-
-  /*
-  await fetch(`${API_BASE_URL}/stories/${storyId}/chapters/${chapterId}/view`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username }),
-  });
-  */
-
-  const stories = readStorage(STORAGE_KEYS.STORIES, []);
-  const sIdx = stories.findIndex((s) => s.id === storyId);
-  if (sIdx !== -1) {
-    stories[sIdx].views = (stories[sIdx].views || 0) + 1;
-    const cIdx = stories[sIdx].chapters.findIndex((c) => c.id === chapterId);
-    if (cIdx !== -1) {
-      stories[sIdx].chapters[cIdx].views = (stories[sIdx].chapters[cIdx].views || 0) + 1;
+  const response = await fetch(
+    `${API_BASE_URL}/stories/${encodeURIComponent(storyId)}/chapters/${encodeURIComponent(chapterId)}/view`,
+    {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({ username }),
     }
-    writeStorage(STORAGE_KEYS.STORIES, stories);
+  );
+  const data = await parseJsonOrThrow(response, "Failed to record chapter read.");
+  if (data.user) {
+    setCurrentSessionUser(data.user);
   }
-
-  let updatedUser = null;
-  if (username) {
-    const users = readStorage(STORAGE_KEYS.USERS, []);
-    const uIdx = users.findIndex((u) => u.username.toLowerCase() === username.toLowerCase());
-    if (uIdx !== -1) {
-      users[uIdx].lastReadByStory = {
-        ...(users[uIdx].lastReadByStory || {}),
-        [storyId]: chapterId,
-      };
-      writeStorage(STORAGE_KEYS.USERS, users);
-      updatedUser = users[uIdx];
-    }
-  }
-
-  return { stories, user: updatedUser };
+  return data;
 }
 
 /**
  * Toggle story bookmark for a logged-in user.
  */
 export async function toggleBookmark({ username, storyId }) {
-  ensureInitialized();
-
-  /*
-  const response = await fetch(`${API_BASE_URL}/users/${encodeURIComponent(username)}/bookmarks`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ storyId }),
-  });
-  if (!response.ok) throw new Error("Failed to toggle bookmark");
-  return await response.json();
-  */
-
-  const users = readStorage(STORAGE_KEYS.USERS, []);
-  const idx = users.findIndex((u) => u.username.toLowerCase() === username.toLowerCase());
-  if (idx === -1) throw new Error("User not found.");
-
-  const user = users[idx];
-  const exists = user.bookmarkedStoryIds.includes(storyId);
-  user.bookmarkedStoryIds = exists
-    ? user.bookmarkedStoryIds.filter((id) => id !== storyId)
-    : [...user.bookmarkedStoryIds, storyId];
-
-  users[idx] = user;
-  writeStorage(STORAGE_KEYS.USERS, users);
-  return user;
+  const response = await fetch(
+    `${API_BASE_URL}/users/${encodeURIComponent(username)}/bookmarks`,
+    {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({ storyId }),
+    }
+  );
+  const user = await parseJsonOrThrow(response, "Failed to toggle bookmark.");
+  return setCurrentSessionUser(user);
 }
 
 /**
  * Rate a story (1-5 stars) for a logged-in user.
  */
 export async function rateStory({ username, storyId, rating }) {
-  ensureInitialized();
-
-  /*
-  const response = await fetch(`${API_BASE_URL}/stories/${storyId}/rate`, {
+  const response = await fetch(`${API_BASE_URL}/stories/${encodeURIComponent(storyId)}/rate`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: buildHeaders(),
     body: JSON.stringify({ username, rating }),
   });
-  if (!response.ok) throw new Error("Failed to submit rating");
-  return await response.json();
-  */
-
-  const stories = readStorage(STORAGE_KEYS.STORIES, []);
-  const idx = stories.findIndex((s) => s.id === storyId);
-  if (idx === -1) throw new Error("Story not found.");
-
-  const story = stories[idx];
-  const ratings = { ...(story.ratings || {}), [username]: rating };
-  const stats = calcRatingStats(ratings);
-
-  stories[idx] = {
-    ...story,
-    ratings,
-    averageRating: stats.averageRating,
-    ratingCount: stats.ratingCount,
-  };
-
-  writeStorage(STORAGE_KEYS.STORIES, stories);
-  return stories[idx];
+  return parseJsonOrThrow(response, "Failed to submit rating.");
 }
 
 /**
  * Add a reader comment to a specific chapter.
  */
 export async function addComment({ storyId, chapterId, username, content }) {
-  ensureInitialized();
   const trimmed = String(content || "").trim();
   if (!trimmed) {
     throw new Error("Comment cannot be empty.");
   }
 
-  /*
-  const response = await fetch(`${API_BASE_URL}/stories/${storyId}/chapters/${chapterId}/comments`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, content: trimmed }),
-  });
-  if (!response.ok) throw new Error("Failed to post comment");
-  return await response.json();
-  */
+  const response = await fetch(
+    `${API_BASE_URL}/stories/${encodeURIComponent(storyId)}/chapters/${encodeURIComponent(chapterId)}/comments`,
+    {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({ username, content: trimmed }),
+    }
+  );
+  return parseJsonOrThrow(response, "Failed to post comment.");
+}
 
-  const stories = readStorage(STORAGE_KEYS.STORIES, []);
-  const sIdx = stories.findIndex((s) => s.id === storyId);
-  if (sIdx === -1) throw new Error("Story not found.");
+/**
+ * Delete a reader comment on a chapter.
+ */
+export async function deleteComment({ storyId, chapterId, commentId, username }) {
+  const response = await fetch(
+    `${API_BASE_URL}/stories/${encodeURIComponent(storyId)}/chapters/${encodeURIComponent(chapterId)}/comments/${encodeURIComponent(commentId)}`,
+    {
+      method: "DELETE",
+      headers: buildHeaders(),
+      body: JSON.stringify({ username }),
+    }
+  );
+  return parseJsonOrThrow(response, "Failed to delete comment.");
+}
 
-  const cIdx = stories[sIdx].chapters.findIndex((c) => c.id === chapterId);
-  if (cIdx === -1) throw new Error("Chapter not found.");
-
-  const newComment = {
-    id: `cmt-${Date.now()}`,
-    chapterId,
-    username,
-    content: trimmed,
-    createdAt: new Date().toISOString(),
-  };
-
-  stories[sIdx].chapters[cIdx].comments = [
-    ...(stories[sIdx].chapters[cIdx].comments || []),
-    newComment,
-  ];
-
-  writeStorage(STORAGE_KEYS.STORIES, stories);
-  return { story: stories[sIdx], comment: newComment };
+/**
+ * Fetch public Author Profile & Shelf data.
+ */
+export async function getAuthorProfile(username) {
+  const response = await fetch(`${API_BASE_URL}/authors/${encodeURIComponent(username)}`);
+  return parseJsonOrThrow(response, "Failed to fetch author profile.");
 }

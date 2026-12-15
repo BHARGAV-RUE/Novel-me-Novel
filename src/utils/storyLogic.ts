@@ -1,4 +1,13 @@
-import type { Chapter, Genre, SortOption, Story, UserProfile } from '../types/webnovel';
+import type {
+  Chapter,
+  ChapterComment,
+  CommentSort,
+  Genre,
+  SortOption,
+  StatusFilter,
+  Story,
+  UserProfile,
+} from '../types/webnovel';
 
 export interface InlineToken {
   type: 'text' | 'bold' | 'italic';
@@ -16,6 +25,11 @@ export function countWords(text: string): number {
     .trim();
   if (!cleaned) return 0;
   return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+export function estimateReadTimeMinutes(wordCount: number): number {
+  if (!Number.isFinite(wordCount) || wordCount <= 0) return 1;
+  return Math.max(1, Math.ceil(wordCount / 200));
 }
 
 export function formatTimeHHMM(date: Date = new Date()): string {
@@ -72,19 +86,22 @@ export function filterAndSortStories(
   stories: Story[],
   searchQuery: string,
   selectedGenre: Genre | 'All',
-  sortBy: SortOption
+  sortBy: SortOption,
+  selectedStatus: StatusFilter = 'All'
 ): Story[] {
   const query = searchQuery.trim().toLowerCase();
 
   const filtered = stories.filter((story) => {
     const matchesGenre =
       selectedGenre === 'All' || story.genres.includes(selectedGenre);
+    const matchesStatus =
+      selectedStatus === 'All' || story.status === selectedStatus;
     const matchesQuery =
       !query ||
       story.title.toLowerCase().includes(query) ||
       story.author.toLowerCase().includes(query) ||
       story.synopsis.toLowerCase().includes(query);
-    return matchesGenre && matchesQuery;
+    return matchesGenre && matchesStatus && matchesQuery;
   });
 
   return [...filtered].sort((a, b) => {
@@ -97,8 +114,18 @@ export function filterAndSortStories(
       }
       return b.ratingCount - a.ratingCount;
     }
-    // 'latest'
     return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+  });
+}
+
+export function sortComments(
+  comments: ChapterComment[],
+  order: CommentSort
+): ChapterComment[] {
+  return [...comments].sort((a, b) => {
+    const timeA = new Date(a.createdAt).getTime();
+    const timeB = new Date(b.createdAt).getTime();
+    return order === 'newest' ? timeB - timeA : timeA - timeB;
   });
 }
 
@@ -119,7 +146,6 @@ export function parseChapterProse(content: string): ParagraphBlock[] {
       continue;
     }
 
-    // Handle single-line scene break embedded inside lines separated by single newlines
     const lines = trimmed.split('\n');
     let buffer: string[] = [];
 

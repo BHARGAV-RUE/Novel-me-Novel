@@ -7,11 +7,14 @@ import {
   ChevronDown,
   ChevronUp,
   Edit3,
+  Eye,
   FileText,
   Italic,
+  PenLine,
   Save,
   Send,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
 import type {
   Chapter,
@@ -21,7 +24,13 @@ import type {
   UserProfile,
 } from '../types/webnovel';
 import { COVER_GRADIENTS } from '../services/api.js';
-import { countWords, formatRelativeDate, formatTimeHHMM } from '../utils/storyLogic';
+import {
+  countWords,
+  estimateReadTimeMinutes,
+  formatRelativeDate,
+  formatTimeHHMM,
+  parseChapterProse,
+} from '../utils/storyLogic';
 import { CoverArt } from './CoverArt';
 
 interface AuthorStudioProps {
@@ -45,9 +54,11 @@ interface AuthorStudioProps {
       coverGradient: string;
     }
   ) => Promise<Story>;
+  onDeleteStory: (storyId: string) => Promise<void>;
   onSaveDraft: (payload: {
     storyId: string;
     chapterId?: string;
+    chapterNumber?: number;
     title: string;
     content: string;
     topAuthorNote?: string;
@@ -56,11 +67,13 @@ interface AuthorStudioProps {
   onPublishChapter: (payload: {
     storyId: string;
     chapterId?: string;
+    chapterNumber?: number;
     title: string;
     content: string;
     topAuthorNote?: string;
     bottomAuthorNote?: string;
   }) => Promise<{ story: Story; chapter: Chapter }>;
+  onDeleteChapter: (storyId: string, chapterId: string) => Promise<void>;
   onOpenStoryOverview: (storyId: string) => void;
 }
 
@@ -72,8 +85,10 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
   onBackToLibrary,
   onCreateStory,
   onUpdateStory,
+  onDeleteStory,
   onSaveDraft,
   onPublishChapter,
+  onDeleteChapter,
   onOpenStoryOverview,
 }) => {
   const myStories = useMemo(
@@ -103,6 +118,10 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
   const [studioTab, setStudioTab] = useState<'stories' | 'drafts'>('stories');
   const [mode, setMode] = useState<'list' | 'story_form' | 'chapter_editor'>('list');
 
+  // Delete confirmation state (inline safe confirmation — never window.confirm)
+  const [confirmDeleteStoryId, setConfirmDeleteStoryId] = useState<string | null>(null);
+  const [confirmDeleteChapter, setConfirmDeleteChapter] = useState(false);
+
   // Story form state
   const [editingStoryId, setEditingStoryId] = useState<string | null>(null);
   const [storyTitle, setStoryTitle] = useState('');
@@ -118,8 +137,10 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
   const [editingChapterId, setEditingChapterId] = useState<string | undefined>(
     undefined
   );
+  const [chapterNumber, setChapterNumber] = useState<number>(1);
   const [chapterTitle, setChapterTitle] = useState('');
   const [chapterContent, setChapterContent] = useState('');
+  const [editorMode, setEditorMode] = useState<'write' | 'preview'>('write');
   const [topNoteOpen, setTopNoteOpen] = useState(false);
   const [bottomNoteOpen, setBottomNoteOpen] = useState(false);
   const [topAuthorNote, setTopAuthorNote] = useState('');
@@ -131,6 +152,7 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const liveWordCount = useMemo(() => countWords(chapterContent), [chapterContent]);
+  const previewBlocks = useMemo(() => parseChapterProse(chapterContent), [chapterContent]);
 
   const activeStory = useMemo(
     () => myStories.find((s) => s.id === targetStoryId) ?? null,
@@ -145,6 +167,7 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
     setStorySynopsis('');
     setStoryGradient(COVER_GRADIENTS[myStories.length % COVER_GRADIENTS.length]);
     setStoryError('');
+    setConfirmDeleteStoryId(null);
     setMode('story_form');
   };
 
@@ -156,18 +179,27 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
     setStorySynopsis(story.synopsis);
     setStoryGradient(story.coverGradient);
     setStoryError('');
+    setConfirmDeleteStoryId(null);
     setMode('story_form');
   };
 
-  const openChapterEditor = (storyId: string, chapter?: Chapter) => {
+  const openChapterEditor = (storyId: string, chapter?: Chapter, storyOverride?: Story) => {
+    const story = storyOverride || myStories.find((s) => s.id === storyId);
+    const maxNum = story
+      ? story.chapters.reduce((m, c) => Math.max(m, c.chapterNumber), 0)
+      : 0;
+
     setTargetStoryId(storyId);
     setEditingChapterId(chapter?.id);
+    setChapterNumber(chapter ? chapter.chapterNumber : maxNum + 1);
     setChapterTitle(chapter?.title ?? '');
     setChapterContent(chapter?.content ?? '');
     setTopAuthorNote(chapter?.topAuthorNote ?? '');
     setBottomAuthorNote(chapter?.bottomAuthorNote ?? '');
     setTopNoteOpen(Boolean(chapter?.topAuthorNote));
     setBottomNoteOpen(Boolean(chapter?.bottomAuthorNote));
+    setEditorMode('write');
+    setConfirmDeleteChapter(false);
     setDraftSavedAt(null);
     setChapterError('');
     setPublishNotice('');
@@ -213,10 +245,26 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
           synopsis: storySynopsis,
           coverGradient: storyGradient,
         });
-        openChapterEditor(created.id);
+        openChapterEditor(created.id, undefined, created);
       }
     } catch (err) {
       setStoryError(err instanceof Error ? err.message : 'Unable to save story.');
+    } finally {
+      setStorySaving(false);
+    }
+  };
+
+  const handleConfirmDeleteStory = async (storyId: string) => {
+    setStorySaving(true);
+    setStoryError('');
+    try {
+      await onDeleteStory(storyId);
+      setConfirmDeleteStoryId(null);
+      if (editingStoryId === storyId || targetStoryId === storyId) {
+        setMode('list');
+      }
+    } catch (err) {
+      setStoryError(err instanceof Error ? err.message : 'Unable to delete story.');
     } finally {
       setStorySaving(false);
     }
@@ -272,6 +320,9 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
     }
   };
 
+  const validChapterNumber =
+    Number.isInteger(chapterNumber) && chapterNumber >= 1 ? chapterNumber : 1;
+
   const handleSaveDraft = async () => {
     if (!targetStoryId) return;
     if (!chapterTitle.trim() && !chapterContent.trim()) {
@@ -285,12 +336,14 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
       const { chapter } = await onSaveDraft({
         storyId: targetStoryId,
         chapterId: editingChapterId,
+        chapterNumber: validChapterNumber,
         title: chapterTitle,
         content: chapterContent,
         topAuthorNote,
         bottomAuthorNote,
       });
       setEditingChapterId(chapter.id);
+      setChapterNumber(chapter.chapterNumber);
       setDraftSavedAt(formatTimeHHMM(new Date()));
     } catch (err) {
       setChapterError(err instanceof Error ? err.message : 'Unable to save draft.');
@@ -315,16 +368,33 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
       const { chapter } = await onPublishChapter({
         storyId: targetStoryId,
         chapterId: editingChapterId,
+        chapterNumber: validChapterNumber,
         title: chapterTitle,
         content: chapterContent,
         topAuthorNote,
         bottomAuthorNote,
       });
       setEditingChapterId(chapter.id);
+      setChapterNumber(chapter.chapterNumber);
       setDraftSavedAt(null);
       setPublishNotice(`"${chapter.title}" is now live in the public Library.`);
     } catch (err) {
       setChapterError(err instanceof Error ? err.message : 'Unable to publish chapter.');
+    } finally {
+      setChapterSaving(false);
+    }
+  };
+
+  const handleConfirmDeleteChapter = async () => {
+    if (!targetStoryId || !editingChapterId) return;
+    setChapterSaving(true);
+    setChapterError('');
+    try {
+      await onDeleteChapter(targetStoryId, editingChapterId);
+      setConfirmDeleteChapter(false);
+      setMode('list');
+    } catch (err) {
+      setChapterError(err instanceof Error ? err.message : 'Unable to delete chapter.');
     } finally {
       setChapterSaving(false);
     }
@@ -431,6 +501,7 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
                     .filter((c) => c.status === 'published')
                     .sort((a, b) => a.chapterNumber - b.chapterNumber);
                   const drafts = story.chapters.filter((c) => c.status === 'draft');
+                  const confirmingThisStory = confirmDeleteStoryId === story.id;
 
                   return (
                     <article
@@ -484,8 +555,47 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
                                 <FileText className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>Write Chapter</span>
                               </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmDeleteStoryId(confirmingThisStory ? null : story.id)
+                                }
+                                aria-label={`Delete story ${story.title}`}
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Delete</span>
+                              </button>
                             </div>
                           </div>
+
+                          {confirmingThisStory && (
+                            <div
+                              role="alert"
+                              className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-800"
+                            >
+                              <span className="font-medium">
+                                Delete &ldquo;{story.title}&rdquo; and all of its chapters permanently?
+                              </span>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteStoryId(null)}
+                                  className="rounded border border-stone-300 bg-white px-3 py-1 font-medium text-stone-700 hover:bg-stone-100"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={storySaving}
+                                  onClick={() => handleConfirmDeleteStory(story.id)}
+                                  className="rounded bg-red-700 px-3 py-1 font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                                >
+                                  Confirm Delete Story
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
                           <p className="mt-2.5 text-sm text-stone-600 line-clamp-2">
                             {story.synopsis}
@@ -557,6 +667,8 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
                         <span className="font-semibold text-amber-700">Draft</span>
                         <span aria-hidden="true">·</span>
                         <span>{story.title}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">Ch. {chapter.chapterNumber}</span>
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{chapter.wordCount} words</span>
                       </div>
@@ -704,31 +816,67 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
               </p>
             )}
 
-            <div className="flex items-center justify-end gap-3 border-t border-stone-100 pt-4">
-              <button
-                type="button"
-                onClick={() => setMode('list')}
-                className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={storySaving}
-                className="rounded-lg bg-[#1E3A8A] px-5 py-2 text-xs font-semibold text-white hover:bg-[#172554] disabled:opacity-50"
-              >
-                {storySaving
-                  ? 'Saving...'
-                  : editingStoryId
-                  ? 'Save Story Changes'
-                  : 'Create Story & Write Chapter 1'}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4">
+              {editingStoryId ? (
+                confirmDeleteStoryId === editingStoryId ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-red-700">Delete this story?</span>
+                    <button
+                      type="button"
+                      disabled={storySaving}
+                      onClick={() => handleConfirmDeleteStory(editingStoryId)}
+                      className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-800"
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteStoryId(null)}
+                      className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteStoryId(editingStoryId)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Delete Story</span>
+                  </button>
+                )
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setMode('list')}
+                  className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={storySaving}
+                  className="rounded-lg bg-[#1E3A8A] px-5 py-2 text-xs font-semibold text-white hover:bg-[#172554] disabled:opacity-50"
+                >
+                  {storySaving
+                    ? 'Saving...'
+                    : editingStoryId
+                    ? 'Save Story Changes'
+                    : 'Create Story & Write Chapter 1'}
+                </button>
+              </div>
             </div>
           </form>
         </section>
       )}
 
-      {/* Studio Mode 3: Rich Chapter Editor */}
+      {/* Studio Mode 3: Rich Chapter Editor with Write / Preview Toggle */}
       {mode === 'chapter_editor' && activeStory && (
         <section className="mt-6 rounded-xl border border-stone-200 bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-4">
@@ -741,13 +889,49 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
               </h2>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Write / Preview Mode Toggle */}
+              <div
+                role="tablist"
+                aria-label="Chapter editor mode"
+                className="inline-flex rounded-lg bg-stone-100 p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorMode === 'write'}
+                  onClick={() => setEditorMode('write')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                    editorMode === 'write'
+                      ? 'bg-white text-stone-900 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  <PenLine className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Write</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={editorMode === 'preview'}
+                  onClick={() => setEditorMode('preview')}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                    editorMode === 'preview'
+                      ? 'bg-white text-stone-900 shadow-xs'
+                      : 'text-stone-600 hover:text-stone-900'
+                  }`}
+                >
+                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Preview</span>
+                </button>
+              </div>
+
               {draftSavedAt && (
                 <span
                   data-testid="draft-saved-indicator"
                   className="text-xs font-medium text-emerald-700 tabular-nums"
                 >
-                  Draft saved at {draftSavedAt}
+                  Saved at {draftSavedAt}
                 </span>
               )}
               <span
@@ -759,139 +943,246 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
             </div>
           </div>
 
-          <div className="mt-5 space-y-5">
-            <div>
-              <label
-                htmlFor="editor-chapter-title"
-                className="block text-xs font-semibold text-stone-700"
-              >
-                Chapter Title
-              </label>
-              <input
-                id="editor-chapter-title"
-                type="text"
-                value={chapterTitle}
-                onChange={(e) => setChapterTitle(e.target.value)}
-                placeholder="e.g. Chapter 1: The Cartographer's Oath"
-                className="mt-1.5 w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
-              />
-            </div>
-
-            {/* Collapsible Top Author's Note */}
-            <div className="rounded-lg border border-stone-200 bg-stone-50/70">
-              <button
-                type="button"
-                aria-expanded={topNoteOpen}
-                onClick={() => setTopNoteOpen((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-stone-700 hover:text-stone-900"
-              >
-                <span>Author&apos;s Note (Before Chapter)</span>
-                {topNoteOpen ? (
-                  <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                )}
-              </button>
-              {topNoteOpen && (
-                <div className="border-t border-stone-200 p-3">
-                  <label htmlFor="editor-top-note" className="sr-only">
-                    Author&apos;s Note Before Chapter
+          {editorMode === 'write' ? (
+            <div className="mt-5 space-y-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-[130px_1fr]">
+                <div>
+                  <label
+                    htmlFor="editor-chapter-number"
+                    className="block text-xs font-semibold text-stone-700"
+                  >
+                    Chapter #
                   </label>
-                  <textarea
-                    id="editor-top-note"
-                    rows={2}
-                    value={topAuthorNote}
-                    onChange={(e) => setTopAuthorNote(e.target.value)}
-                    placeholder="Optional greeting, content note, or release schedule before the chapter begins..."
-                    className="w-full rounded-lg border border-stone-300 bg-white p-2.5 text-sm text-stone-900 focus:border-[#1E3A8A] focus:outline-none"
+                  <input
+                    id="editor-chapter-number"
+                    type="number"
+                    min={1}
+                    max={99999}
+                    value={chapterNumber}
+                    onChange={(e) => setChapterNumber(Math.max(1, Number(e.target.value) || 1))}
+                    className="mt-1.5 w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 tabular-nums focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
                   />
                 </div>
-              )}
-            </div>
 
-            {/* Rich Formatting Toolbar + Prose Textarea */}
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border border-b-0 border-stone-300 bg-stone-100/80 px-3 py-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => applyWrapFormatting('**', 'bold text')}
-                    title="Bold (Ctrl+B)"
-                    className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold text-stone-800 hover:bg-stone-50"
+                <div>
+                  <label
+                    htmlFor="editor-chapter-title"
+                    className="block text-xs font-semibold text-stone-700"
                   >
-                    <Bold className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Bold</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => applyWrapFormatting('*', 'italic text')}
-                    title="Italic (Ctrl+I)"
-                    className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium italic text-stone-800 hover:bg-stone-50"
-                  >
-                    <Italic className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Italic</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={insertSceneBreak}
-                    className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-800 hover:bg-stone-50"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Scene Break (* * *)</span>
-                  </button>
+                    Chapter Title
+                  </label>
+                  <input
+                    id="editor-chapter-title"
+                    type="text"
+                    value={chapterTitle}
+                    onChange={(e) => setChapterTitle(e.target.value)}
+                    placeholder="e.g. The Cartographer's Oath"
+                    className="mt-1.5 w-full rounded-lg border border-stone-300 bg-white px-3.5 py-2.5 text-sm text-stone-900 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
+                  />
                 </div>
-                <span className="text-[11px] text-stone-500">
-                  Shortcuts: Ctrl+B / Ctrl+I
-                </span>
               </div>
 
-              <label htmlFor="editor-chapter-content" className="sr-only">
-                Chapter content
-              </label>
-              <textarea
-                id="editor-chapter-content"
-                ref={textareaRef}
-                rows={14}
-                value={chapterContent}
-                onChange={(e) => setChapterContent(e.target.value)}
-                onKeyDown={handleEditorKeyDown}
-                placeholder="Begin writing your chapter here... Use blank lines between paragraphs."
-                className="w-full rounded-b-lg border border-stone-300 bg-white p-4 font-book text-base leading-relaxed text-stone-900 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
-              />
-            </div>
-
-            {/* Collapsible Bottom Author's Note */}
-            <div className="rounded-lg border border-stone-200 bg-stone-50/70">
-              <button
-                type="button"
-                aria-expanded={bottomNoteOpen}
-                onClick={() => setBottomNoteOpen((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-stone-700 hover:text-stone-900"
-              >
-                <span>Author&apos;s Note (After Chapter)</span>
-                {bottomNoteOpen ? (
-                  <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              {/* Collapsible Top Author's Note */}
+              <div className="rounded-lg border border-stone-200 bg-stone-50/70">
+                <button
+                  type="button"
+                  aria-expanded={topNoteOpen}
+                  onClick={() => setTopNoteOpen((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-stone-700 hover:text-stone-900"
+                >
+                  <span>Author&apos;s Note (Before Chapter)</span>
+                  {topNoteOpen ? (
+                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+                {topNoteOpen && (
+                  <div className="border-t border-stone-200 p-3">
+                    <label htmlFor="editor-top-note" className="sr-only">
+                      Author&apos;s Note Before Chapter
+                    </label>
+                    <textarea
+                      id="editor-top-note"
+                      rows={2}
+                      value={topAuthorNote}
+                      onChange={(e) => setTopAuthorNote(e.target.value)}
+                      placeholder="Optional greeting, content note, or release schedule before the chapter begins..."
+                      className="w-full rounded-lg border border-stone-300 bg-white p-2.5 text-sm text-stone-900 focus:border-[#1E3A8A] focus:outline-none"
+                    />
+                  </div>
                 )}
-              </button>
-              {bottomNoteOpen && (
-                <div className="border-t border-stone-200 p-3">
-                  <label htmlFor="editor-bottom-note" className="sr-only">
-                    Author&apos;s Note After Chapter
-                  </label>
-                  <textarea
-                    id="editor-bottom-note"
-                    rows={2}
-                    value={bottomAuthorNote}
-                    onChange={(e) => setBottomAuthorNote(e.target.value)}
-                    placeholder="Optional closing thoughts, cliffhanger teasers, or reader questions..."
-                    className="w-full rounded-lg border border-stone-300 bg-white p-2.5 text-sm text-stone-900 focus:border-[#1E3A8A] focus:outline-none"
-                  />
+              </div>
+
+              {/* Rich Formatting Toolbar + Prose Textarea */}
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-lg border border-b-0 border-stone-300 bg-stone-100/80 px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyWrapFormatting('**', 'bold text')}
+                      title="Bold (Ctrl+B)"
+                      className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold text-stone-800 hover:bg-stone-50"
+                    >
+                      <Bold className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Bold</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyWrapFormatting('*', 'italic text')}
+                      title="Italic (Ctrl+I)"
+                      className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium italic text-stone-800 hover:bg-stone-50"
+                    >
+                      <Italic className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Italic</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={insertSceneBreak}
+                      className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-800 hover:bg-stone-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Scene Break (* * *)</span>
+                    </button>
+                  </div>
+                  <span className="text-[11px] text-stone-500">
+                    Shortcuts: Ctrl+B / Ctrl+I
+                  </span>
                 </div>
+
+                <label htmlFor="editor-chapter-content" className="sr-only">
+                  Chapter content
+                </label>
+                <textarea
+                  id="editor-chapter-content"
+                  ref={textareaRef}
+                  rows={14}
+                  value={chapterContent}
+                  onChange={(e) => setChapterContent(e.target.value)}
+                  onKeyDown={handleEditorKeyDown}
+                  placeholder="Begin writing your chapter here... Use blank lines between paragraphs."
+                  className="w-full rounded-b-lg border border-stone-300 bg-white p-4 font-book text-base leading-relaxed text-stone-900 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/15"
+                />
+              </div>
+
+              {/* Collapsible Bottom Author's Note */}
+              <div className="rounded-lg border border-stone-200 bg-stone-50/70">
+                <button
+                  type="button"
+                  aria-expanded={bottomNoteOpen}
+                  onClick={() => setBottomNoteOpen((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-stone-700 hover:text-stone-900"
+                >
+                  <span>Author&apos;s Note (After Chapter)</span>
+                  {bottomNoteOpen ? (
+                    <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+                {bottomNoteOpen && (
+                  <div className="border-t border-stone-200 p-3">
+                    <label htmlFor="editor-bottom-note" className="sr-only">
+                      Author&apos;s Note After Chapter
+                    </label>
+                    <textarea
+                      id="editor-bottom-note"
+                      rows={2}
+                      value={bottomAuthorNote}
+                      onChange={(e) => setBottomAuthorNote(e.target.value)}
+                      placeholder="Optional closing thoughts, cliffhanger teasers, or reader questions..."
+                      className="w-full rounded-lg border border-stone-300 bg-white p-2.5 text-sm text-stone-900 focus:border-[#1E3A8A] focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* Live Reader Preview Mode inside Studio */
+            <div
+              data-testid="studio-preview-pane"
+              className="mx-auto mt-6 max-w-2xl rounded-xl border border-stone-200 bg-[#FBF9F5] px-6 py-8"
+            >
+              <header className="text-center">
+                <p className="text-xs font-semibold uppercase tracking-widest text-stone-500">
+                  {activeStory.title} · Chapter {validChapterNumber}
+                </p>
+                <h3 className="mt-2 font-display text-3xl font-semibold text-stone-900">
+                  {chapterTitle.trim() || 'Untitled Chapter'}
+                </h3>
+                <p className="mt-1.5 text-xs text-stone-500 tabular-nums">
+                  {liveWordCount} words · ~{estimateReadTimeMinutes(liveWordCount)} min read
+                </p>
+              </header>
+
+              {topAuthorNote.trim() && (
+                <aside className="mt-6 rounded-xl border border-stone-200 bg-white p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Author&apos;s Note
+                  </p>
+                  <p className="mt-1.5 text-sm leading-relaxed text-stone-800">
+                    {topAuthorNote}
+                  </p>
+                </aside>
+              )}
+
+              <div className="mt-6 font-book text-lg leading-relaxed text-stone-900">
+                {previewBlocks.length === 0 ? (
+                  <p className="text-center text-sm italic text-stone-400">
+                    Start writing in Write mode to preview your chapter formatting.
+                  </p>
+                ) : (
+                  previewBlocks.map((block, idx) => {
+                    if (block.type === 'scene_break') {
+                      return (
+                        <div
+                          key={`psb-${idx}`}
+                          role="separator"
+                          className="my-7 text-center text-sm tracking-[0.6em] text-stone-400"
+                        >
+                          * * *
+                        </div>
+                      );
+                    }
+                    return (
+                      <p key={`pp-${idx}`} className="mb-5">
+                        {block.tokens.map((token, tIdx) => {
+                          if (token.type === 'bold') {
+                            return (
+                              <strong key={tIdx} className="font-semibold">
+                                {token.value}
+                              </strong>
+                            );
+                          }
+                          if (token.type === 'italic') {
+                            return (
+                              <em key={tIdx} className="italic">
+                                {token.value}
+                              </em>
+                            );
+                          }
+                          return <React.Fragment key={tIdx}>{token.value}</React.Fragment>;
+                        })}
+                      </p>
+                    );
+                  })
+                )}
+              </div>
+
+              {bottomAuthorNote.trim() && (
+                <aside className="mt-6 rounded-xl border border-stone-200 bg-white p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+                    Author&apos;s Note (After Chapter)
+                  </p>
+                  <p className="mt-1.5 text-sm leading-relaxed text-stone-800">
+                    {bottomAuthorNote}
+                  </p>
+                </aside>
               )}
             </div>
+          )}
 
+          <div className="mt-5 space-y-4">
             {chapterError && (
               <p role="alert" className="text-xs font-medium text-red-600">
                 {chapterError}
@@ -915,13 +1206,48 @@ export const AuthorStudio: React.FC<AuthorStudioProps> = ({
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4">
-              <button
-                type="button"
-                onClick={() => setMode('list')}
-                className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100"
-              >
-                Back to Studio
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMode('list')}
+                  className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+                >
+                  Back to Studio
+                </button>
+
+                {editingChapterId && (
+                  confirmDeleteChapter ? (
+                    <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-xs">
+                      <span className="font-medium text-red-800">Delete chapter?</span>
+                      <button
+                        type="button"
+                        disabled={chapterSaving}
+                        onClick={handleConfirmDeleteChapter}
+                        className="rounded bg-red-700 px-2.5 py-1 font-semibold text-white hover:bg-red-800"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteChapter(false)}
+                        className="rounded border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteChapter(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Delete Chapter</span>
+                    </button>
+                  )
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"

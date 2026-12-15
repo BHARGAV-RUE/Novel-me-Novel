@@ -2,9 +2,13 @@ export type Genre = 'Fantasy' | 'Sci-Fi' | 'Romance' | 'Action' | 'Mystery';
 
 export type StoryStatus = 'Ongoing' | 'Completed';
 
+export type StatusFilter = StoryStatus | 'All';
+
 export type ChapterStatus = 'published' | 'draft';
 
 export type SortOption = 'latest' | 'most_read' | 'top_rated';
+
+export type CommentSort = 'newest' | 'oldest';
 
 export type ReaderFontFamily = 'serif' | 'sans' | 'mono';
 
@@ -61,6 +65,15 @@ export interface UserProfile {
   createdAt: string;
 }
 
+export interface AuthorProfileData {
+  username: string;
+  createdAt: string;
+  totalStories: number;
+  totalPublishedChapters: number;
+  totalViews: number;
+  stories: Story[];
+}
+
 export interface ReaderSettings {
   fontFamily: ReaderFontFamily;
   fontSize: number; // 14 to 24
@@ -72,4 +85,5 @@ export interface AuthModalState {
   isOpen: boolean;
   initialTab: 'login' | 'register';
   contextMessage?: string;
+  redirectAfterAuth?: 'studio';
 }

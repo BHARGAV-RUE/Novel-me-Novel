@@ -40,8 +40,8 @@ export const CoverArt: React.FC<CoverArtProps> = ({
       style={{ background: coverGradient }}
       className={`relative flex flex-col justify-between overflow-hidden rounded-lg border border-stone-800/20 p-3 text-white ${className}`}
     >
-      <div className="flex items-center justify-between gap-1 opacity-80">
-        <span className="truncate text-[8px] font-semibold uppercase tracking-wider">
+      <div className="flex items-start justify-between gap-1 opacity-85">
+        <span className="text-[7px] font-semibold uppercase leading-tight tracking-wide">
           Novel-me-Novel Edition
         </span>
         <BookMarked className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -51,7 +51,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({
           {title}
         </h3>
       </div>
-      <div className="border-t border-white/20 pt-1.5 text-[10px] text-white/85 truncate">
+      <div className="border-t border-white/20 pt-1.5 text-[9px] text-white/85 truncate">
         by {author}
       </div>
     </div>

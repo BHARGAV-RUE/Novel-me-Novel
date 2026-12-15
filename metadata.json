@@ -1,0 +1,6 @@
+{
+  "name": "Quillbound",
+  "description": "A modern webnovel reading and publishing platform with customizable reading themes, progress tracking, and an author studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,590 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  MessageSquare,
+  Minus,
+  Plus,
+  Send,
+  Settings2,
+} from 'lucide-react';
+import type {
+  Chapter,
+  ReaderFontFamily,
+  ReaderSettings,
+  ReaderTheme,
+  Story,
+  UserProfile,
+} from '../types/webnovel';
+import {
+  formatRelativeDate,
+  getPublishedChapters,
+  parseChapterProse,
+} from '../utils/storyLogic';
+
+interface ReaderViewProps {
+  story: Story;
+  chapter: Chapter;
+  currentUser: UserProfile | null;
+  readerSettings: ReaderSettings;
+  onUpdateReaderSettings: (next: ReaderSettings) => void;
+  onBackToOverview: () => void;
+  onSelectChapter: (chapterId: string) => void;
+  onMarkCompleteAndNext: (nextChapterId: string | null) => void;
+  onAddComment: (chapterId: string, content: string) => Promise<void>;
+  onRequireAuth: (tab: 'login' | 'register', contextMessage: string) => void;
+}
+
+const THEME_STYLES: Record<
+  ReaderTheme,
+  {
+    pageBg: string;
+    cardBg: string;
+    border: string;
+    textPrimary: string;
+    textMuted: string;
+    noteBg: string;
+    inputBg: string;
+  }
+> = {
+  light: {
+    pageBg: 'bg-[#FFFFFF] text-[#1C1917]',
+    cardBg: 'bg-[#FBF9F5]',
+    border: 'border-stone-200',
+    textPrimary: 'text-stone-900',
+    textMuted: 'text-stone-500',
+    noteBg: 'bg-stone-50',
+    inputBg: 'bg-white text-stone-900 border-stone-300',
+  },
+  sepia: {
+    pageBg: 'bg-[#F4ECD8] text-[#3B2E20]',
+    cardBg: 'bg-[#EDE2C9]',
+    border: 'border-[#DDD0B3]',
+    textPrimary: 'text-[#3B2E20]',
+    textMuted: 'text-[#735F47]',
+    noteBg: 'bg-[#EBE0C6]',
+    inputBg: 'bg-[#FAF4E8] text-[#3B2E20] border-[#D3C4A3]',
+  },
+  dark: {
+    pageBg: 'bg-[#12151C] text-[#E5E7EB]',
+    cardBg: 'bg-[#1A1F29]',
+    border: 'border-slate-800',
+    textPrimary: 'text-slate-100',
+    textMuted: 'text-slate-400',
+    noteBg: 'bg-[#171B24]',
+    inputBg: 'bg-[#11141B] text-slate-100 border-slate-700',
+  },
+};
+
+export const ReaderView: React.FC<ReaderViewProps> = ({
+  story,
+  chapter,
+  currentUser,
+  readerSettings,
+  onUpdateReaderSettings,
+  onBackToOverview,
+  onSelectChapter,
+  onMarkCompleteAndNext,
+  onAddComment,
+  onRequireAuth,
+}) => {
+  const [showToolbar, setShowToolbar] = useState(true);
+  const [commentText, setCommentText] = useState('');
+  const [commentSubmitting, setCommentSubmitting] = useState(false);
+  const [commentError, setCommentError] = useState('');
+  const [guestPromptVisible, setGuestPromptVisible] = useState(false);
+
+  const publishedChapters = useMemo(() => getPublishedChapters(story), [story]);
+  const currentIndex = publishedChapters.findIndex((c) => c.id === chapter.id);
+  const prevChapter = currentIndex > 0 ? publishedChapters[currentIndex - 1] : null;
+  const nextChapter =
+    currentIndex >= 0 && currentIndex < publishedChapters.length - 1
+      ? publishedChapters[currentIndex + 1]
+      : null;
+
+  const isCompleted =
+    currentUser?.completedChapterIds.includes(`${story.id}:${chapter.id}`) ?? false;
+
+  const proseBlocks = useMemo(
+    () => parseChapterProse(chapter.content),
+    [chapter.content]
+  );
+
+  const theme = THEME_STYLES[readerSettings.theme];
+
+  const fontFamilyStyle =
+    readerSettings.fontFamily === 'serif'
+      ? '"Lora", Georgia, serif'
+      : readerSettings.fontFamily === 'mono'
+      ? '"JetBrains Mono", ui-monospace, monospace'
+      : '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+
+  const handleCompleteClick = () => {
+    if (!currentUser) {
+      setGuestPromptVisible(true);
+      return;
+    }
+    onMarkCompleteAndNext(nextChapter ? nextChapter.id : null);
+  };
+
+  const handleCommentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) {
+      onRequireAuth(
+        'register',
+        'Register or sign in with a username to join the chapter discussion.'
+      );
+      return;
+    }
+    if (!commentText.trim()) {
+      setCommentError('Please write a comment before posting.');
+      return;
+    }
+    setCommentError('');
+    setCommentSubmitting(true);
+    try {
+      await onAddComment(chapter.id, commentText);
+      setCommentText('');
+    } catch (err) {
+      setCommentError(err instanceof Error ? err.message : 'Unable to post comment.');
+    } finally {
+      setCommentSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="reader-surface"
+      data-theme={readerSettings.theme}
+      className={`min-h-[calc(100vh-57px)] transition-colors duration-200 ${theme.pageBg}`}
+    >
+      <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6 sm:py-10">
+        {/* Top Breadcrumb & Toolbar Toggle */}
+        <div className={`flex flex-wrap items-center justify-between gap-3 border-b pb-4 ${theme.border}`}>
+          <button
+            type="button"
+            onClick={onBackToOverview}
+            className={`inline-flex items-center gap-2 text-xs font-semibold transition-opacity hover:opacity-80 ${theme.textMuted}`}
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            <span>{story.title} · Table of Contents</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowToolbar((v) => !v)}
+            aria-expanded={showToolbar}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${theme.border} ${theme.cardBg}`}
+          >
+            <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Reader Settings</span>
+          </button>
+        </div>
+
+        {/* Customizable Reader Toolbar */}
+        {showToolbar && (
+          <section
+            aria-label="Reader customization toolbar"
+            className={`mt-4 rounded-xl border p-4 ${theme.border} ${theme.cardBg}`}
+          >
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {/* Font Family */}
+              <div>
+                <span className={`block text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+                  Font Family
+                </span>
+                <div className="mt-1.5 flex gap-1">
+                  {(
+                    [
+                      { id: 'serif', label: 'Serif' },
+                      { id: 'sans', label: 'Sans' },
+                      { id: 'mono', label: 'Mono' },
+                    ] as Array<{ id: ReaderFontFamily; label: string }>
+                  ).map((item) => {
+                    const active = readerSettings.fontFamily === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateReaderSettings({
+                            ...readerSettings,
+                            fontFamily: item.id,
+                          })
+                        }
+                        className={`flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                          active
+                            ? 'bg-[#1E3A8A] text-white'
+                            : `border ${theme.border} hover:opacity-80`
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Font Size (14px-24px) */}
+              <div>
+                <span className={`block text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+                  Font Size ({readerSettings.fontSize}px)
+                </span>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease font size"
+                    disabled={readerSettings.fontSize <= 14}
+                    onClick={() =>
+                      onUpdateReaderSettings({
+                        ...readerSettings,
+                        fontSize: Math.max(14, readerSettings.fontSize - 1),
+                      })
+                    }
+                    className={`rounded-md border p-1.5 disabled:opacity-40 ${theme.border}`}
+                  >
+                    <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <input
+                    type="range"
+                    min={14}
+                    max={24}
+                    step={1}
+                    aria-label="Font size slider"
+                    value={readerSettings.fontSize}
+                    onChange={(e) =>
+                      onUpdateReaderSettings({
+                        ...readerSettings,
+                        fontSize: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#1E3A8A]"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase font size"
+                    disabled={readerSettings.fontSize >= 24}
+                    onClick={() =>
+                      onUpdateReaderSettings({
+                        ...readerSettings,
+                        fontSize: Math.min(24, readerSettings.fontSize + 1),
+                      })
+                    }
+                    className={`rounded-md border p-1.5 disabled:opacity-40 ${theme.border}`}
+                  >
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Line Spacing */}
+              <div>
+                <span className={`block text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+                  Line Spacing
+                </span>
+                <div className="mt-1.5 flex gap-1">
+                  {[
+                    { value: 1.5, label: '1.5' },
+                    { value: 1.75, label: '1.75' },
+                    { value: 2.0, label: '2.0' },
+                  ].map((item) => {
+                    const active = Math.abs(readerSettings.lineHeight - item.value) < 0.05;
+                    return (
+                      <button
+                        key={item.label}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateReaderSettings({
+                            ...readerSettings,
+                            lineHeight: item.value,
+                          })
+                        }
+                        className={`flex-1 rounded-md px-2 py-1.5 text-xs font-medium tabular-nums transition-colors ${
+                          active
+                            ? 'bg-[#1E3A8A] text-white'
+                            : `border ${theme.border} hover:opacity-80`
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Theme */}
+              <div>
+                <span className={`block text-[11px] font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+                  Theme
+                </span>
+                <div className="mt-1.5 flex gap-1">
+                  {(
+                    [
+                      { id: 'light', label: 'Light' },
+                      { id: 'sepia', label: 'Sepia' },
+                      { id: 'dark', label: 'Dark' },
+                    ] as Array<{ id: ReaderTheme; label: string }>
+                  ).map((item) => {
+                    const active = readerSettings.theme === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateReaderSettings({
+                            ...readerSettings,
+                            theme: item.id,
+                          })
+                        }
+                        className={`flex-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                          active
+                            ? 'bg-[#1E3A8A] text-white'
+                            : `border ${theme.border} hover:opacity-80`
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Chapter Header */}
+        <header className="mt-8 text-center">
+          <p className={`text-xs font-semibold uppercase tracking-widest ${theme.textMuted}`}>
+            {story.title} · Chapter {chapter.chapterNumber}
+          </p>
+          <h1 className="mt-2 font-display text-3xl font-semibold tracking-tight sm:text-4xl [text-wrap:balance]">
+            {chapter.title}
+          </h1>
+          <p className={`mt-2 text-xs tabular-nums ${theme.textMuted}`}>
+            by {story.author} · {chapter.wordCount} words
+            {isCompleted ? ' · Completed' : ''}
+          </p>
+        </header>
+
+        {/* Top Author's Note */}
+        {chapter.topAuthorNote && chapter.topAuthorNote.trim() && (
+          <aside
+            aria-label="Top Author's Note"
+            className={`mt-8 rounded-xl border p-5 ${theme.border} ${theme.noteBg}`}
+          >
+            <p className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+              Author&apos;s Note
+            </p>
+            <p className="mt-2 text-sm leading-relaxed">{chapter.topAuthorNote}</p>
+          </aside>
+        )}
+
+        {/* Chapter Prose */}
+        <article
+          className="mt-8"
+          style={{
+            fontFamily: fontFamilyStyle,
+            fontSize: `${readerSettings.fontSize}px`,
+            lineHeight: readerSettings.lineHeight,
+          }}
+        >
+          {proseBlocks.map((block, idx) => {
+            if (block.type === 'scene_break') {
+              return (
+                <div
+                  key={`sb-${idx}`}
+                  role="separator"
+                  className={`my-8 text-center text-sm tracking-[0.6em] ${theme.textMuted}`}
+                >
+                  * * *
+                </div>
+              );
+            }
+            return (
+              <p key={`p-${idx}`} className="mb-5">
+                {block.tokens.map((token, tIdx) => {
+                  if (token.type === 'bold') {
+                    return (
+                      <strong key={tIdx} className="font-semibold">
+                        {token.value}
+                      </strong>
+                    );
+                  }
+                  if (token.type === 'italic') {
+                    return (
+                      <em key={tIdx} className="italic">
+                        {token.value}
+                      </em>
+                    );
+                  }
+                  return <React.Fragment key={tIdx}>{token.value}</React.Fragment>;
+                })}
+              </p>
+            );
+          })}
+        </article>
+
+        {/* Bottom Author's Note */}
+        {chapter.bottomAuthorNote && chapter.bottomAuthorNote.trim() && (
+          <aside
+            aria-label="Bottom Author's Note"
+            className={`mt-8 rounded-xl border p-5 ${theme.border} ${theme.noteBg}`}
+          >
+            <p className={`text-xs font-semibold uppercase tracking-wider ${theme.textMuted}`}>
+              Author&apos;s Note (After Chapter)
+            </p>
+            <p className="mt-2 text-sm leading-relaxed">{chapter.bottomAuthorNote}</p>
+          </aside>
+        )}
+
+        {/* Bottom Navigation & Completion Controls */}
+        <section className={`mt-10 border-t pt-6 ${theme.border}`}>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <button
+              type="button"
+              disabled={!prevChapter}
+              onClick={() => prevChapter && onSelectChapter(prevChapter.id)}
+              className={`inline-flex items-center justify-center gap-2 rounded-lg border px-4 py-2.5 text-sm font-medium transition-colors disabled:opacity-40 ${theme.border} ${theme.cardBg}`}
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Previous Chapter</span>
+            </button>
+
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleCompleteClick}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#1E3A8A] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#172554]"
+              >
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                <span>
+                  {nextChapter
+                    ? 'Mark Complete & Next Chapter'
+                    : isCompleted
+                    ? 'Chapter Completed'
+                    : 'Mark Chapter Complete'}
+                </span>
+              </button>
+
+              {!currentUser && nextChapter && (
+                <button
+                  type="button"
+                  onClick={() => onSelectChapter(nextChapter.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-4 py-2.5 text-sm font-medium ${theme.border} ${theme.cardBg}`}
+                >
+                  <span>Next Chapter</span>
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {guestPromptVisible && !currentUser && (
+            <div
+              role="status"
+              data-testid="guest-progress-prompt"
+              className={`mt-4 flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-center sm:justify-between ${theme.border} ${theme.noteBg}`}
+            >
+              <p className="text-sm">
+                You are reading as a guest. Register a unique username to save your
+                completed chapters and reading history.
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onRequireAuth(
+                      'register',
+                      'Create a unique username to save your reading progress.'
+                    )
+                  }
+                  className="rounded-lg bg-[#1E3A8A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#172554]"
+                >
+                  Register to Save
+                </button>
+                {nextChapter && (
+                  <button
+                    type="button"
+                    onClick={() => onSelectChapter(nextChapter.id)}
+                    className={`rounded-lg border px-3.5 py-2 text-xs font-medium ${theme.border}`}
+                  >
+                    Skip to Next
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Chapter Comments Section */}
+        <section className={`mt-10 border-t pt-8 ${theme.border}`} aria-label="Chapter Comments">
+          <div className="flex items-center gap-2">
+            <MessageSquare className="h-4 w-4 text-[#1E3A8A]" aria-hidden="true" />
+            <h2 className="font-display text-xl font-semibold">
+              Chapter Comments ({chapter.comments.length})
+            </h2>
+          </div>
+
+          <form onSubmit={handleCommentSubmit} className="mt-4">
+            <label htmlFor="chapter-comment-input" className="sr-only">
+              Write a comment on this chapter
+            </label>
+            <textarea
+              id="chapter-comment-input"
+              rows={3}
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              placeholder={
+                currentUser
+                  ? `Share your thoughts as ${currentUser.username}...`
+                  : 'Sign in or register a username to comment on this chapter...'
+              }
+              className={`w-full rounded-xl border p-3.5 text-sm placeholder:opacity-60 focus:border-[#1E3A8A] focus:outline-none focus:ring-2 focus:ring-[#1E3A8A]/20 ${theme.inputBg}`}
+            />
+            {commentError && (
+              <p className="mt-1.5 text-xs font-medium text-red-600">{commentError}</p>
+            )}
+            <div className="mt-2.5 flex justify-end">
+              <button
+                type="submit"
+                disabled={commentSubmitting}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3A8A] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#172554] disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{currentUser ? 'Post Comment' : 'Login to Comment'}</span>
+              </button>
+            </div>
+          </form>
+
+          <div className="mt-6 space-y-4">
+            {chapter.comments.length === 0 ? (
+              <p className={`text-sm ${theme.textMuted}`}>
+                No comments yet. Be the first reader to share a reaction.
+              </p>
+            ) : (
+              chapter.comments.map((comment) => (
+                <div
+                  key={comment.id}
+                  className={`rounded-xl border p-4 ${theme.border} ${theme.cardBg}`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold">{comment.username}</span>
+                    <span className={theme.textMuted}>
+                      {formatRelativeDate(comment.createdAt)}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm leading-relaxed">{comment.content}</p>
+                </div>
+              ))
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
